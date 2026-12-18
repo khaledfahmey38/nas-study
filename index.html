@@ -173,7 +173,10 @@ function videoTrial(src, label) {
     trial_ends_after_video: true,
     response_allowed_while_playing: false,
     data: { phase: label },
+    on_finish: function () { const box = document.querySelector(".jspsych-content"); if (box) { box.style.maxWidth = ""; box.style.width = ""; box.style.direction = ""; } },
     on_load: function () {
+      const box = document.querySelector(".jspsych-content");
+      if (box) { box.style.maxWidth = "none"; box.style.width = "100%"; box.style.direction = "ltr"; box.style.margin = "0 auto"; }
       const v = document.getElementById("jspsych-video-keyboard-response-stimulus");
       if (!v) return;
       const grab = () => { const r = v.getBoundingClientRect();
