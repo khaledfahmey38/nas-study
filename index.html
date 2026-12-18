@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>دراسة مشاهدة الإعلانات</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="lib/jspsych.js"></script>
+<script src="lib/webgazer.js"></script>
+<script src="lib/extension-webgazer.js"></script>
+<script src="lib/plugin-html-button-response.js"></script>
+<script src="lib/plugin-survey-html-form.js"></script>
+<script src="lib/plugin-webgazer-init-camera.js"></script>
+<script src="lib/plugin-webgazer-calibrate.js"></script>
+<script src="lib/plugin-webgazer-validate.js"></script>
+<script src="lib/plugin-fullscreen.js"></script>
+<script src="lib/plugin-video-keyboard-response.js"></script>
+<script src="lib/plugin-call-function.js"></script>
+<link rel="stylesheet" href="lib/jspsych.css">
+<style>
+  html, body { background: #ffffff; }
+  body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
+  .jspsych-content { max-width: 900px; font-size: 22px; line-height: 1.7; }
+  .box { text-align: right; direction: rtl; }
+  .box li { margin-bottom: 8px; }
+  .jspsych-btn { font-size: 20px; padding: 10px 28px; }
+  input[type=text] { font-size: 26px; width: 160px; text-align: center; direction: ltr; }
+  .err { color: #b00020; font-weight: bold; }
+  #jspsych-video-keyboard-response-stimulus { display: block; margin: 0 auto; background: #000; }
+</style>
+</head>
+<body></body>
+<script>
+/* ===================== CONFIG ===================== */
+// Google Apps Script web app that writes rows to the study sheet (tab "EyeTracking")
+const SAVE_URL = "https://script.google.com/macros/s/AKfycbz10RAUidJ8sumTwcySA30F3s0dfTvfl3ikZVeVQcsZX6BDJ5a4UcxtNK8lSRhZ7mn-/exec";
+// Questionnaire (2), part 1 — opens automatically when the eye-tracking part ends
+const NEXT_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdBy5F7SmvMuHw4AszYk9ynkH8cL7-WjuXkQMHB41saL7cwqw/viewform";
+// Allocation from the randomization file (participant 1..176): A = human ad, B = AI ad
+const ALLOC = "BAABBAABAABBABBABAABBABABAABABABABABBBAAAABBAABBBAABBABAABBAAABBAABBABBABAABBABABBAAAABBBAABBABAABABBABAABBABBAABBAABAABBAABBABAABABBABAAABBAABBBBAABABABBAAABABBAABBBAAABBABAAB";
+const VIDEO = { A: "media/adA.mp4", B: "media/adB.mp4" };
+const NEUTRAL = "media/neutral.mp4";
+const ROI_RADIUS = 150;        // px, validation radius
+const PASS_PERCENT = 50;       // mean % of validation samples inside the radius
+/* ================================================== */
+
+function groupFor(n) {
+  if (n >= 1 && n <= 176) return ALLOC.charAt(n - 1);
+  if (n >= 901 && n <= 930) return (n % 2 === 1) ? "A" : "B";   // pilot: alternate
+  return null;
+}
+function validNumber(v) {
+  const n = parseInt(String(v).trim(), 10);
+  return String(n) === String(v).trim() && groupFor(n) ? n : null;
+}
+
+const jsPsych = initJsPsych({
+  extensions: [{ type: jsPsychExtensionWebgazer }],
+  on_finish: function () {}
+});
+
+const state = { participant: null, group: null, attempts: 0, passed: false, validation: [] };
+
+/* ---------- 1. Welcome ---------- */
+const welcome = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: `<div class="box">
+    <h2 style="text-align:center">أهلًا بك</h2>
+    <p>في هذه الخطوة ستشاهد مقطع فيديو قصيرًا على شاشة اللابتوب، وتستخدم الكاميرا لمعرفة الأماكن التي تنظر إليها على الشاشة فقط.</p>
+    <ul>
+      <li>لا يُسجَّل أي فيديو أو صورة لوجهك؛ تُحفظ أرقام لمواضع النظر على الشاشة فقط.</li>
+      <li>اجلس في مكان إضاءته أمام وجهك، وليس خلفك.</li>
+      <li>اجلس على بُعد ذراع تقريبًا من الشاشة، وحاول ألا تحرك رأسك كثيرًا.</li>
+      <li>ضع السماعة، وارفع الصوت لمستوى مريح.</li>
+    </ul></div>`,
+  choices: ["ابدأ"]
+};
+
+/* ---------- 2. Participant number ---------- */
+let numberError = "";
+const askNumber = {
+  type: jsPsychSurveyHtmlForm,
+  preamble: () => `<div class="box"><p>اكتب <b>رقم المشارك</b> المكتوب في الورقة التي استلمتها.</p>${numberError ? `<p class="err">${numberError}</p>` : ""}</div>`,
+  html: `<p><input name="pnum" type="text" inputmode="numeric" autocomplete="off" required autofocus></p>
+         <p><input name="pnum2" type="text" inputmode="numeric" autocomplete="off" required placeholder="أعد كتابة الرقم"></p>`,
+  button_label: "متابعة",
+  on_finish: function (data) {
+    const a = data.response.pnum, b = data.response.pnum2;
+    const n = validNumber(a);
+    if (!n) { numberError = "الرقم غير صحيح. اكتب الرقم كما هو في ورقتك."; return; }
+    if (String(a).trim() !== String(b).trim()) { numberError = "الرقمان غير متطابقين. أعد كتابتهما."; return; }
+    numberError = "";
+    state.participant = n;
+    state.group = groupFor(n);
+    jsPsych.data.addProperties({ participant: n, group: state.group });
+  }
+};
+const numberLoop = { timeline: [askNumber], loop_function: () => state.participant === null };
+
+/* ---------- 3. Full screen ---------- */
+const fullscreen = {
+  type: jsPsychFullscreen,
+  fullscreen_mode: true,
+  message: `<div class="box"><p>ستنتقل الشاشة الآن إلى وضع ملء الشاشة. لا تخرج منه حتى نهاية هذه الخطوة.</p></div>`,
+  button_label: "متابعة"
+};
+
+/* ---------- 4. Camera ---------- */
+const cameraInstructions = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: `<div class="box"><p>سيطلب المتصفح الآن إذنًا لاستخدام الكاميرا. اضغط <b>Allow / سماح</b>.</p>
+             <p>بعد ذلك ستظهر صورتك في مربع صغير: حرّك رأسك حتى يصبح المربع حول وجهك <b>أخضر</b>، ثم اضغط الزر أسفله.</p></div>`,
+  choices: ["متابعة"]
+};
+const initCamera = {
+  type: jsPsychWebgazerInitCamera,
+  instructions: `<p style="direction:rtl">حرّك رأسك حتى يصبح المربع حول وجهك <b>أخضر</b>، ثم اضغط الزر.</p>`,
+  button_text: "وجهي داخل المربع الأخضر"
+};
+
+/* ---------- 5. Calibration + validation (max 2 attempts) ---------- */
+const calibInstructions = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: () => `<div class="box">
+     ${state.attempts > 0 ? `<p class="err">نحتاج إلى إعادة الضبط مرة أخرى.</p>` : ""}
+     <p><b>ضبط الكاميرا:</b> ستظهر نقاط سوداء في أماكن مختلفة من الشاشة. انظر إلى كل نقطة <b>واضغط عليها بالماوس</b> وأنت تنظر إليها.</p>
+     <p>بعد ذلك ستظهر نقاط أخرى: <b>انظر إليها فقط</b> دون الضغط.</p></div>`,
+  choices: ["ابدأ الضبط"]
+};
+const calibrate = {
+  type: jsPsychWebgazerCalibrate,
+  calibration_points: [[10,10],[50,10],[90,10],[10,50],[50,50],[90,50],[10,90],[50,90],[90,90]],
+  calibration_mode: "click",
+  repetitions_per_point: 2,
+  randomize_calibration_order: true,
+  point_size: 18
+};
+const validate = {
+  type: jsPsychWebgazerValidate,
+  validation_points: [[25,25],[75,25],[50,50],[25,75],[75,75]],
+  roi_radius: ROI_RADIUS,
+  time_to_saccade: 1000,
+  validation_duration: 2000,
+  point_size: 18,
+  on_finish: function (data) {
+    state.attempts += 1;
+    const p = (data.percent_in_roi || []).filter(v => typeof v === "number");
+    const mean = p.length ? p.reduce((a, b) => a + b, 0) / p.length : 0;
+    state.validation.push({ attempt: state.attempts, mean_percent_in_roi: Math.round(mean * 10) / 10,
+                            average_offset: data.average_offset, samples_per_sec: data.samples_per_sec });
+    state.passed = mean >= PASS_PERCENT;
+  }
+};
+const calibLoop = {
+  timeline: [calibInstructions, calibrate, validate],
+  loop_function: () => !state.passed && state.attempts < 2
+};
+
+/* ---------- 6. Viewing (only if calibration passed) ---------- */
+const getReady = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: `<div class="box"><p>تم الضبط بنجاح.</p>
+             <p>ستشاهد الآن مقطعين قصيرين متتاليين. شاهدهما كما تشاهد أي فيديو عادةً، ولا تضغط أي زر حتى ينتهيا.</p></div>`,
+  choices: ["مشاهدة"]
+};
+function videoTrial(src, label) {
+  return {
+    type: jsPsychVideoKeyboardResponse,
+    stimulus: () => [typeof src === "function" ? src() : src],
+    width: () => Math.min(window.innerWidth, Math.round(window.innerHeight * 16 / 9)),
+    autoplay: true,
+    controls: false,
+    choices: "NO_KEYS",
+    trial_ends_after_video: true,
+    response_allowed_while_playing: false,
+    data: { phase: label },
+    extensions: [{ type: jsPsychExtensionWebgazer,
+                   params: { targets: ["#jspsych-video-keyboard-response-stimulus"] } }]
+  };
+}
+const neutralTrial = videoTrial(NEUTRAL, "neutral");
+const adTrial = videoTrial(() => VIDEO[state.group], "ad");
+const viewing = { timeline: [getReady, neutralTrial, adTrial], conditional_function: () => state.passed };
+
+/* ---------- 7. Save ---------- */
+function compactGaze(trial) {
+  if (!trial || !trial.webgazer_data) return null;
+  return {
+    target: trial.webgazer_targets ? trial.webgazer_targets["#jspsych-video-keyboard-response-stimulus"] : null,
+    points: trial.webgazer_data.map(p => [Math.round(p.x), Math.round(p.y), Math.round(p.t)])
+  };
+}
+async function postWithRetry(payload) {
+  const body = JSON.stringify(payload);
+  for (let i = 0; i < 3; i++) {
+    try {
+      await fetch(SAVE_URL, { method: "POST", mode: "no-cors", keepalive: true,
+                              headers: { "Content-Type": "text/plain;charset=utf-8" }, body });
+      return true;
+    } catch (e) { await new Promise(r => setTimeout(r, 1500)); }
+  }
+  try { localStorage.setItem("et_backup_" + payload.participant, body); } catch (e) {}
+  return false;
+}
+const save = {
+  type: jsPsychCallFunction,
+  async: true,
+  func: function (done) {
+    try { webgazer.pause(); } catch (e) {}
+    const all = jsPsych.data.get();
+    const ad = all.filter({ phase: "ad" }).values()[0];
+    const neutral = all.filter({ phase: "neutral" }).values()[0];
+    const payload = {
+      participant: state.participant,
+      group: state.group,
+      status: state.passed ? (ad ? "complete" : "incomplete") : "excluded_calibration",
+      attempts: state.attempts,
+      validation: state.validation,
+      screen: { w: window.screen.width, h: window.screen.height, iw: window.innerWidth, ih: window.innerHeight,
+                dpr: window.devicePixelRatio },
+      user_agent: navigator.userAgent,
+      started: all.values().length ? all.values()[0].time_elapsed : null,
+      ad_end_ms: ad ? ad.time_elapsed : null,
+      neutral_gaze: compactGaze(neutral),
+      ad_gaze: compactGaze(ad)
+    };
+    postWithRetry(payload).then(() => done());
+  }
+};
+
+/* ---------- 8. End ---------- */
+const endPassed = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: `<div class="box"><p>انتهت هذه الخطوة. اضغط الزر للانتقال إلى الأسئلة.</p></div>`,
+  choices: ["انتقل إلى الأسئلة"],
+  on_finish: () => { try { webgazer.end(); } catch (e) {} window.location.href = NEXT_URL; }
+};
+const endExcluded = {
+  type: jsPsychHtmlButtonResponse,
+  stimulus: `<div class="box"><p>شكرًا جزيلًا لك. لم يتمكن الجهاز من ضبط الكاميرا بدقة كافية، ولذلك تنتهي مشاركتك هنا.</p>
+             <p>من فضلك ارفع يدك ليأتي إليك الباحث.</p></div>`,
+  choices: [],
+  on_load: () => { try { webgazer.end(); } catch (e) {} }
+};
+
+jsPsych.run([
+  welcome, numberLoop, fullscreen, cameraInstructions, initCamera, calibLoop, viewing, save,
+  { timeline: [endPassed], conditional_function: () => state.passed },
+  { timeline: [endExcluded], conditional_function: () => !state.passed }
+]);
+</script>
+</html>
