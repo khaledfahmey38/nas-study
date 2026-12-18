@@ -39,7 +39,7 @@ const NEXT_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdBy5F7SmvMuHw4AszYk9
 const ALLOC = "BAABBAABAABBABBABAABBABABAABABABABABBBAAAABBAABBBAABBABAABBAAABBAABBABBABAABBABABBAAAABBBAABBABAABABBABAABBABBAABBAABAABBAABBABAABABBABAAABBAABBBBAABABABBAAABABBAABBBAAABBABAAB";
 const VIDEO = { A: "media/adA.mp4", B: "media/adB.mp4" };
 const NEUTRAL = "media/neutral.mp4";
-const ROI_RADIUS = 150;        // px, validation radius
+const ROI_RADIUS = 200;        // px, validation radius
 const PASS_PERCENT = 50;       // mean % of validation samples inside the radius
 /* ================================================== */
 
@@ -58,7 +58,7 @@ const jsPsych = initJsPsych({
   on_finish: function () {}
 });
 
-const state = { participant: null, group: null, attempts: 0, passed: false, validation: [] };
+const state = { participant: null, group: null, attempts: 0, passed: false, validation: [], rects: {} };
 
 /* ---------- 1. Welcome ---------- */
 const welcome = {
@@ -152,7 +152,7 @@ const validate = {
 };
 const calibLoop = {
   timeline: [calibInstructions, calibrate, validate],
-  loop_function: () => !state.passed && state.attempts < 2
+  loop_function: () => !state.passed && state.attempts < 3
 };
 
 /* ---------- 6. Viewing (only if calibration passed) ---------- */
@@ -173,6 +173,15 @@ function videoTrial(src, label) {
     trial_ends_after_video: true,
     response_allowed_while_playing: false,
     data: { phase: label },
+    on_load: function () {
+      const v = document.getElementById("jspsych-video-keyboard-response-stimulus");
+      if (!v) return;
+      const grab = () => { const r = v.getBoundingClientRect();
+        state.rects[label] = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height),
+                               video_w: v.videoWidth, video_h: v.videoHeight, at: v.currentTime }; };
+      v.addEventListener("playing", grab, { once: true });
+      v.addEventListener("ended", grab, { once: true });
+    },
     extensions: [{ type: jsPsychExtensionWebgazer,
                    params: { targets: ["#jspsych-video-keyboard-response-stimulus"] } }]
   };
@@ -185,7 +194,7 @@ const viewing = { timeline: [getReady, neutralTrial, adTrial], conditional_funct
 function compactGaze(trial) {
   if (!trial || !trial.webgazer_data) return null;
   return {
-    target: trial.webgazer_targets ? trial.webgazer_targets["#jspsych-video-keyboard-response-stimulus"] : null,
+    target: state.rects[trial.phase] || (trial.webgazer_targets ? trial.webgazer_targets["#jspsych-video-keyboard-response-stimulus"] : null),
     points: trial.webgazer_data.map(p => [Math.round(p.x), Math.round(p.y), Math.round(p.t)])
   };
 }
@@ -221,7 +230,8 @@ const save = {
       started: all.values().length ? all.values()[0].time_elapsed : null,
       ad_end_ms: ad ? ad.time_elapsed : null,
       neutral_gaze: compactGaze(neutral),
-      ad_gaze: compactGaze(ad)
+      ad_gaze: compactGaze(ad),
+      video_rects: state.rects
     };
     postWithRetry(payload).then(() => done());
   }
